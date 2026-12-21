@@ -361,6 +361,8 @@ extension NIOSSHCertifiedPublicKey {
             return Self.p384KeyPrefix
         case .ecdsaP521:
             return Self.p521KeyPrefix
+        case .rsa:
+            preconditionFailure("RSA certificates are not supported and cannot be parsed")
         case .certified:
             preconditionFailure("base key cannot be certified")
         }

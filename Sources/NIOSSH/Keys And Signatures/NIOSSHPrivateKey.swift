@@ -32,7 +32,7 @@ public struct NIOSSHPrivateKey: Sendable {
     /// The actual key structure used to perform the key operations.
     internal var backingKey: BackingKey
 
-    private init(backingKey: BackingKey) {
+    internal init(backingKey: BackingKey) {
         self.backingKey = backingKey
     }
 
@@ -72,6 +72,8 @@ public struct NIOSSHPrivateKey: Sendable {
         #if canImport(Darwin)
         case .secureEnclaveP256:
             return ["ecdsa-sha2-nistp256"]
+        case .rsa(let key):
+            return [Substring(String(key.publicKey.algorithm.name))]
         #endif
         }
     }
@@ -87,6 +89,7 @@ extension NIOSSHPrivateKey {
 
         #if canImport(Darwin)
         case secureEnclaveP256(SecureEnclave.P256.Signing.PrivateKey)
+        case rsa(RSAPrivateKey)
         #endif
     }
 }
@@ -121,6 +124,9 @@ extension NIOSSHPrivateKey {
                 try key.signature(for: ptr)
             }
             return NIOSSHSignature(backingSignature: .ecdsaP256(signature))
+        case .rsa(let key):
+            let signature = try digest.withUnsafeBytes { try key.signature(for: Data($0)) }
+            return NIOSSHSignature(backingSignature: .rsa(signature))
         #endif
         }
     }
@@ -143,6 +149,9 @@ extension NIOSSHPrivateKey {
         case .secureEnclaveP256(let key):
             let signature = try key.signature(for: payload.bytes.readableBytesView)
             return NIOSSHSignature(backingSignature: .ecdsaP256(signature))
+        case .rsa(let key):
+            let signature = try key.signature(for: payload.bytes.readableBytesView)
+            return NIOSSHSignature(backingSignature: .rsa(signature))
         #endif
         }
     }
@@ -163,6 +172,8 @@ extension NIOSSHPrivateKey {
         #if canImport(Darwin)
         case .secureEnclaveP256(let privateKey):
             return NIOSSHPublicKey(backingKey: .ecdsaP256(privateKey.publicKey))
+        case .rsa(let privateKey):
+            return NIOSSHPublicKey(backingKey: .rsa(privateKey.publicKey))
         #endif
         }
     }

@@ -289,11 +289,19 @@ struct SSHKeyExchangeStateMachine {
         case .keyExchangeInitSent(exchange: var exchanger, let negotiated):
             switch self.role {
             case .client:
-                guard message.hostKey.keyPrefix.elementsEqual(negotiated.negotiatedHostKeyAlgorithm.utf8) else {
+                var hostKey = message.hostKey
+                guard hostKey.selectAlgorithm(negotiated.negotiatedHostKeyAlgorithm.utf8) else {
                     throw NIOSSHError.invalidHostKeyForKeyExchange(
                         expected: negotiated.negotiatedHostKeyAlgorithm,
                         got: message.hostKey.keyPrefix
                     )
+                }
+
+                // The server has to sign with the algorithm it negotiated, not with a weaker one of its choice.
+                if case .rsa(let signature) = message.signature.backingSignature {
+                    guard signature.algorithm.name.elementsEqual(negotiated.negotiatedHostKeyAlgorithm.utf8) else {
+                        throw NIOSSHError.invalidExchangeHashSignature
+                    }
                 }
 
                 let result = try exchanger.receiveServerKeyExchangePayload(
@@ -603,6 +611,7 @@ extension SSHKeyExchangeStateMachine {
     /// All known host key algorithms.
     static let supportedServerHostKeyAlgorithms: [Substring] = [
         "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp521",
+        "rsa-sha2-512", "rsa-sha2-256",
     ]
 }
 
