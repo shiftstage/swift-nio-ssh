@@ -33,6 +33,11 @@ public struct NIOSSHAvailableUserAuthenticationMethods: OptionSet, Sendable {
     /// Host-based authentication is acceptable.
     public static let hostBased: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 2)
 
+    /// Keyboard-interactive authentication (RFC 4256) is acceptable.
+    ///
+    /// This method is supported by clients only, and so is not a part of ``all``.
+    public static let keyboardInteractive: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 3)
+
     /// A short-hand for all supported authentication types.
     public static let all: NIOSSHAvailableUserAuthenticationMethods = [.publicKey, .password, .hostBased]
 }
@@ -49,6 +54,8 @@ extension NIOSSHAvailableUserAuthenticationMethods {
                 self.insert(.password)
             case "hostbased":
                 self.insert(.hostBased)
+            case "keyboard-interactive":
+                self.insert(.keyboardInteractive)
             default:
                 // This is an unknown method, which we ignore.
                 break
@@ -180,6 +187,12 @@ extension NIOSSHUserAuthenticationOffer {
         /// The client would like to perform password authentication.
         case password(Password)
 
+        /// The client would like to answer the server's questions, as in RFC 4256.
+        ///
+        /// The questions are delivered to
+        /// ``NIOSSHClientUserAuthenticationDelegate/respondToChallenge(_:responsePromise:)-swift.requirement``.
+        case keyboardInteractive
+
         /// The client would like to perform host-based authentication.
         ///
         /// This method is currently unsupported by ``NIOSSH``.
@@ -252,11 +265,48 @@ extension SSHMessage.UserAuthRequestMessage {
             self.method = .publicKey(.known(key: privateKeyRequest.publicKey, signature: signature))
         case .password(let passwordRequest):
             self.method = .password(passwordRequest.password)
+        case .keyboardInteractive:
+            self.method = .keyboardInteractive
         case .hostBased:
             fatalError("Unsupported")
         case .none:
             self.method = .none
         }
+    }
+}
+
+/// A set of questions the server asks the user during keyboard-interactive authentication (RFC 4256).
+///
+/// All of the text here comes from a server the user has not logged in to yet. It should be displayed as being the
+/// server's, and with control characters removed.
+public struct NIOSSHKeyboardInteractiveChallenge: Hashable, Sendable {
+    /// A single question.
+    public struct Prompt: Hashable, Sendable {
+        /// The text to display to the user.
+        public var text: String
+
+        /// Whether the answer may be visible as the user types it. False for passwords.
+        public var echo: Bool
+
+        public init(text: String, echo: Bool) {
+            self.text = text
+            self.echo = echo
+        }
+    }
+
+    /// The name of the challenge, to be used as a title. May be empty.
+    public var name: String
+
+    /// The text to display before the questions. May be empty.
+    public var instruction: String
+
+    /// The questions, in order. May be empty, in which case the server only wants to display ``instruction``.
+    public var prompts: [Prompt]
+
+    public init(name: String, instruction: String, prompts: [Prompt]) {
+        self.name = name
+        self.instruction = instruction
+        self.prompts = prompts
     }
 }
 

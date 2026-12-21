@@ -129,6 +129,8 @@ extension NIOSSHError {
 
     internal static let invalidUserAuthSignature = NIOSSHError(type: .invalidUserAuthSignature, diagnostics: nil)
 
+    internal static let unansweredChallenge = NIOSSHError(type: .unansweredChallenge, diagnostics: nil)
+
     @inline(never)
     internal static func unknownPacketType(diagnostic: String) -> NIOSSHError {
         NIOSSHError(type: .unknownPacketType, diagnostics: diagnostic)
@@ -207,6 +209,7 @@ extension NIOSSHError {
             case creatingChannelAfterClosure
             case tcpShutdown
             case invalidUserAuthSignature
+            case unansweredChallenge
             case unknownPacketType
             case unsupportedGlobalRequest
             case unexpectedGlobalRequestResponse
@@ -286,6 +289,9 @@ extension NIOSSHError {
 
         /// The signature provided in user authentication was invalid.
         public static let invalidUserAuthSignature: ErrorType = .init(.invalidUserAuthSignature)
+
+        /// The server asked questions during user authentication, and the delegate didn't answer all of them.
+        public static let unansweredChallenge: ErrorType = .init(.unansweredChallenge)
 
         /// An packet type that we don't recognise was received.
         public static let unknownPacketType: ErrorType = .init(.unknownPacketType)

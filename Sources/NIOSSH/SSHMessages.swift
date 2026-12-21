@@ -38,6 +38,8 @@ enum SSHMessage: Equatable {
     case userAuthSuccess
     case userAuthBanner(UserAuthBannerMessage)
     case userAuthPKOK(UserAuthPKOKMessage)
+    case userAuthInfoRequest(UserAuthInfoRequestMessage)
+    case userAuthInfoResponse(UserAuthInfoResponseMessage)
     case globalRequest(GlobalRequestMessage)
     case requestSuccess(RequestSuccessMessage)
     case requestFailure
@@ -146,6 +148,7 @@ extension SSHMessage {
             case none
             case publicKey(PublicKeyAuthType)
             case password(String)
+            case keyboardInteractive
         }
 
         enum PublicKeyAuthType: Equatable {
@@ -186,6 +189,23 @@ extension SSHMessage {
         static let id: UInt8 = 60
 
         var key: NIOSSHPublicKey
+    }
+
+    // RFC 4256 § 3.2
+    struct UserAuthInfoRequestMessage: Equatable {
+        // SSH_MSG_USERAUTH_INFO_REQUEST. Shares its number with SSH_MSG_USERAUTH_PK_OK: which of the two it is
+        // depends on the authentication method in progress.
+        static let id: UInt8 = 60
+
+        var challenge: NIOSSHKeyboardInteractiveChallenge
+    }
+
+    // RFC 4256 § 3.4
+    struct UserAuthInfoResponseMessage: Equatable {
+        // SSH_MSG_USERAUTH_INFO_RESPONSE
+        static let id: UInt8 = 61
+
+        var responses: [String]
     }
 
     struct GlobalRequestMessage: Equatable {
@@ -365,7 +385,11 @@ extension ByteBuffer {
     ///
     /// This function will consume as many bytes as the message should require. If it cannot read enough bytes,
     /// it will return nil.
-    mutating func readSSHMessage() throws -> SSHMessage? {
+    ///
+    /// - parameters:
+    ///     - expectingInfoRequest: How to read message number 60, which has a different meaning in each user
+    ///         authentication method: as SSH_MSG_USERAUTH_INFO_REQUEST if true, as SSH_MSG_USERAUTH_PK_OK otherwise.
+    mutating func readSSHMessage(expectingInfoRequest: Bool = false) throws -> SSHMessage? {
         try self.rewindOnNilOrError { `self` in
             guard let type = self.readInteger(as: UInt8.self) else {
                 return nil
@@ -436,6 +460,11 @@ extension ByteBuffer {
                     return nil
                 }
                 return .userAuthBanner(message)
+            case SSHMessage.UserAuthInfoRequestMessage.id where expectingInfoRequest:
+                guard let message = self.readUserAuthInfoRequestMessage() else {
+                    return nil
+                }
+                return .userAuthInfoRequest(message)
             case SSHMessage.UserAuthPKOKMessage.id:
                 guard let message = try self.readUserAuthPKOKMessage() else {
                     return nil
@@ -776,6 +805,31 @@ extension ByteBuffer {
             }
 
             return .init(key: publicKey)
+        }
+    }
+
+    mutating func readUserAuthInfoRequestMessage() -> SSHMessage.UserAuthInfoRequestMessage? {
+        self.rewindReaderOnNil { `self` in
+            guard
+                let name = self.readSSHStringAsString(),
+                let instruction = self.readSSHStringAsString(),
+                let _ = self.readSSHString(),  // The language tag is deprecated.
+                let promptCount = self.readInteger(as: UInt32.self)
+            else {
+                return nil
+            }
+
+            // The count is chosen by the peer, so we don't reserve space for it. The loop is bounded by the
+            // size of the packet, as every prompt takes at least five bytes of it.
+            var prompts: [NIOSSHKeyboardInteractiveChallenge.Prompt] = []
+            for _ in 0..<promptCount {
+                guard let text = self.readSSHStringAsString(), let echo = self.readSSHBoolean() else {
+                    return nil
+                }
+                prompts.append(.init(text: text, echo: echo))
+            }
+
+            return .init(challenge: .init(name: name, instruction: instruction, prompts: prompts))
         }
     }
 
@@ -1226,6 +1280,11 @@ extension ByteBuffer {
         case .userAuthPKOK(let message):
             writtenBytes += self.writeInteger(SSHMessage.UserAuthPKOKMessage.id)
             writtenBytes += self.writeUserAuthPKOKMessage(message)
+        case .userAuthInfoRequest:
+            preconditionFailure("Only servers send info requests, and our server does not support keyboard-interactive")
+        case .userAuthInfoResponse(let message):
+            writtenBytes += self.writeInteger(SSHMessage.UserAuthInfoResponseMessage.id)
+            writtenBytes += self.writeUserAuthInfoResponseMessage(message)
         case .globalRequest(let message):
             writtenBytes += self.writeInteger(SSHMessage.GlobalRequestMessage.id)
             writtenBytes += self.writeGlobalRequestMessage(message)
@@ -1370,6 +1429,10 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHString("password".utf8)
             writtenBytes += self.writeSSHBoolean(false)
             writtenBytes += self.writeSSHString(password.utf8)
+        case .keyboardInteractive:
+            writtenBytes += self.writeSSHString("keyboard-interactive".utf8)
+            writtenBytes += self.writeSSHString("".utf8)  // Language tag, deprecated.
+            writtenBytes += self.writeSSHString("".utf8)  // Submethods: let the server choose.
         case .publicKey(.known(key: let key, signature: let signature)):
             writtenBytes += self.writeSSHString("publickey".utf8)
             writtenBytes += self.writeSSHBoolean(signature != nil)
@@ -1410,6 +1473,14 @@ extension ByteBuffer {
         writtenBytes += self.writeSSHString(message.key.algorithmName)
         writtenBytes += self.writeCompositeSSHString { buffer in
             buffer.writeSSHHostKey(message.key)
+        }
+        return writtenBytes
+    }
+
+    mutating func writeUserAuthInfoResponseMessage(_ message: SSHMessage.UserAuthInfoResponseMessage) -> Int {
+        var writtenBytes = self.writeInteger(UInt32(message.responses.count))
+        for response in message.responses {
+            writtenBytes += self.writeSSHString(response.utf8)
         }
         return writtenBytes
     }

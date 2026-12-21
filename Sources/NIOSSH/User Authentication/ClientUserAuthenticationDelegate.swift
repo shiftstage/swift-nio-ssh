@@ -38,4 +38,29 @@ public protocol NIOSSHClientUserAuthenticationDelegate {
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     )
+
+    /// Called when the server asks questions after ``NIOSSHUserAuthenticationOffer/Offer-swift.enum/keyboardInteractive``
+    /// was offered.
+    ///
+    /// This may be called more than once for a single offer: for example, for a password and then for a one-time code.
+    ///
+    /// - parameters:
+    ///     - challenge: The questions to answer.
+    ///     - responsePromise: An `EventLoopPromise` to be fulfilled with exactly one answer to each of the
+    ///         `challenge.prompts`, in the same order. If there are no prompts, this is an empty array.
+    ///         Failing the promise terminates connection establishment.
+    func respondToChallenge(
+        _ challenge: NIOSSHKeyboardInteractiveChallenge,
+        responsePromise: EventLoopPromise<[String]>
+    )
+}
+
+extension NIOSSHClientUserAuthenticationDelegate {
+    /// Refuses to answer. Delegates that offer keyboard-interactive authentication must implement this method.
+    public func respondToChallenge(
+        _ challenge: NIOSSHKeyboardInteractiveChallenge,
+        responsePromise: EventLoopPromise<[String]>
+    ) {
+        responsePromise.fail(NIOSSHError.unansweredChallenge)
+    }
 }

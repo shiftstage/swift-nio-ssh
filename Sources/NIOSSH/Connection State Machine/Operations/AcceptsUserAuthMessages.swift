@@ -118,6 +118,13 @@ extension AcceptsUserAuthMessages {
         return .event(NIOUserAuthBannerEvent(message: message.message, languageTag: message.languageTag))
     }
 
+    mutating func receiveUserAuthInfoRequest(
+        _ message: SSHMessage.UserAuthInfoRequestMessage
+    ) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        let future = try self.userAuthStateMachine.receiveUserAuthInfoRequest(message)
+        return .possibleFutureMessage(future.map { SSHMultiMessage(.userAuthInfoResponse($0)) })
+    }
+
     private static func transform(
         _ result: NIOSSHUserAuthenticationResponseMessage,
         banner: SSHServerConfiguration.UserAuthBanner? = nil

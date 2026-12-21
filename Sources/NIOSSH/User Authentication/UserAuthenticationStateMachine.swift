@@ -19,6 +19,7 @@ struct UserAuthenticationStateMachine {
     private var delegate: UserAuthDelegate
     private let loop: EventLoop
     private var sessionID: ByteBuffer
+    private var interaction: Interaction = .notOffered
 
     /// The maximum number of `SSH_MSG_USERAUTH_REQUEST` messages this server will process before
     /// disconnecting. Taken from `SSHServerConfiguration`; `.max` for clients, which never enforce it.
@@ -57,6 +58,16 @@ extension UserAuthenticationStateMachine {
         case awaitingResponses(attempts: Int, pending: Int)
         case authenticationSucceeded
         case authenticationFailed
+    }
+
+    /// Where the client is in keyboard-interactive authentication. Only meaningful in `awaitingResponses`.
+    fileprivate enum Interaction {
+        /// The outstanding request, if any, used another method.
+        case notOffered
+        /// The server may ask questions.
+        case awaitingChallenge
+        /// The server has asked, and must now wait for the answer.
+        case answering
     }
 }
 
@@ -207,6 +218,7 @@ extension UserAuthenticationStateMachine {
     mutating func receiveUserAuthSuccess() throws {
         switch (self.delegate, self.state) {
         case (.client, .awaitingResponses):
+            try self.checkNoChallengeOutstanding()
             // Great, we got a response, and it's a success! Disregard all future responses
             self.state = .authenticationSucceeded
         case (.client, .authenticationSucceeded):
@@ -238,6 +250,7 @@ extension UserAuthenticationStateMachine {
     ) throws -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?>? {
         switch (self.delegate, self.state) {
         case (.client(let delegate), .awaitingResponses(let attempts, let responseCount)):
+            try self.checkNoChallengeOutstanding()
             // Ok, the server didn't like that much. Let's try another one.
             self.state = .awaitingNextRequest(attempts: attempts)
             precondition(responseCount == 1, "We don't support parallel authentication attempts yet!")
@@ -262,6 +275,41 @@ extension UserAuthenticationStateMachine {
             throw NIOSSHError.protocolViolation(
                 protocolName: Self.protocolName,
                 violation: "client sent user auth failure"
+            )
+        }
+    }
+
+    /// The server has questions for the user. Returns the answers.
+    mutating func receiveUserAuthInfoRequest(
+        _ message: SSHMessage.UserAuthInfoRequestMessage
+    ) throws -> EventLoopFuture<SSHMessage.UserAuthInfoResponseMessage> {
+        guard case .client(let delegate) = self.delegate, case .awaitingResponses = self.state,
+            self.interaction == .awaitingChallenge
+        else {
+            throw NIOSSHError.protocolViolation(
+                protocolName: Self.protocolName,
+                violation: "unexpected user auth info request"
+            )
+        }
+
+        self.interaction = .answering
+        let promise = self.loop.makePromise(of: [String].self)
+        delegate.respondToChallenge(message.challenge, responsePromise: promise)
+        return promise.futureResult.flatMapThrowing { [promptCount = message.challenge.prompts.count] responses in
+            guard responses.count == promptCount else {
+                throw NIOSSHError.unansweredChallenge
+            }
+            return .init(responses: responses)
+        }
+    }
+
+    /// A verdict that arrives while the user is still answering would leave us sending the answer into a state that
+    /// doesn't expect it. RFC 4256 requires the server to wait.
+    private func checkNoChallengeOutstanding() throws {
+        guard self.interaction != .answering else {
+            throw NIOSSHError.protocolViolation(
+                protocolName: Self.protocolName,
+                violation: "server did not wait for the response to its info request"
             )
         }
     }
@@ -324,10 +372,11 @@ extension UserAuthenticationStateMachine {
         }
     }
 
-    mutating func sendUserAuthRequest(_: SSHMessage.UserAuthRequestMessage) {
+    mutating func sendUserAuthRequest(_ message: SSHMessage.UserAuthRequestMessage) {
         switch (self.delegate, self.state) {
         case (.client, .awaitingNextRequest(let attempts)):
             self.state = .awaitingResponses(attempts: attempts, pending: 1)
+            self.interaction = message.method == .keyboardInteractive ? .awaitingChallenge : .notOffered
         case (.client, .idle),
             (.client, .awaitingServiceAcceptance):
             preconditionFailure("Sent an auth request without asking us first")
@@ -344,6 +393,11 @@ extension UserAuthenticationStateMachine {
             // Servers may never send user auth request messages.
             preconditionFailure("Servers may not authenticate")
         }
+    }
+
+    mutating func sendUserAuthInfoResponse(_: SSHMessage.UserAuthInfoResponseMessage) {
+        precondition(self.interaction == .answering, "Sent an info response without being asked")
+        self.interaction = .awaitingChallenge
     }
 
     mutating func sendUserAuthPKOK(_: SSHMessage.UserAuthPKOKMessage) {
@@ -534,8 +588,8 @@ extension UserAuthenticationStateMachine {
             // For now we do a shortcut: we just say that all keys are acceptable, rather than ask the delegate.
             return self.loop.makeSucceededFuture(.publicKeyOK(.init(key: key)))
 
-        case .publicKey(.unknown):
-            // We don't known the algorithm, the auth attempt has failed.
+        case .publicKey(.unknown), .keyboardInteractive:
+            // We don't known the algorithm or don't support the method, the auth attempt has failed.
             return self.loop.makeSucceededFuture(
                 .failure(.init(authentications: delegate.supportedAuthenticationMethods.strings, partialSuccess: false))
             )
