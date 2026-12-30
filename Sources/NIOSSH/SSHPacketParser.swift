@@ -44,6 +44,10 @@ struct SSHPacketParser {
     private var state: State
     private(set) var sequenceNumber: UInt32
 
+    /// Set for the lifetime of the connection once strict key exchange has been negotiated: every
+    /// `SSH_MSG_NEWKEYS` then resets the sequence number, in rekeys as well.
+    var isStrictKeyExchange = false
+
     /// The maximum length of an encrypted packet, i.e. its `packet_length` field once key exchange
     /// has completed. This is the connection's configured maximum channel packet size plus headroom
     /// for the SSH framing and padding (RFC 4253 §6) that wraps a maximum-size channel data payload.
@@ -108,6 +112,10 @@ struct SSHPacketParser {
             self.state = .encryptedWaitingForLength(protection, macLength: macLength)
         case .cleartextWaitingForBytes, .initialized, .encryptedWaitingForBytes:
             preconditionFailure("Adding encryption in invalid state: \(self.state)")
+        }
+
+        if self.isStrictKeyExchange {
+            self.sequenceNumber = 0
         }
     }
 

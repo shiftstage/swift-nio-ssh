@@ -333,13 +333,11 @@ extension EllipticCurveKeyExchange {
         sessionID: ByteBuffer,
         expectedKeySize: Int
     ) -> [UInt8] {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return Array(
-            self.generateSpecificHash(
-                baseHasher: baseHasher,
-                discriminatorByte: UInt8(ascii: "A"),
-                sessionID: sessionID
-            ).prefix(expectedKeySize)
+        return self.deriveKeyBytes(
+            baseHasher: baseHasher,
+            discriminatorByte: UInt8(ascii: "A"),
+            sessionID: sessionID,
+            length: expectedKeySize
         )
     }
 
@@ -348,13 +346,11 @@ extension EllipticCurveKeyExchange {
         sessionID: ByteBuffer,
         expectedKeySize: Int
     ) -> [UInt8] {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return Array(
-            self.generateSpecificHash(
-                baseHasher: baseHasher,
-                discriminatorByte: UInt8(ascii: "B"),
-                sessionID: sessionID
-            ).prefix(expectedKeySize)
+        return self.deriveKeyBytes(
+            baseHasher: baseHasher,
+            discriminatorByte: UInt8(ascii: "B"),
+            sessionID: sessionID,
+            length: expectedKeySize
         )
     }
 
@@ -363,14 +359,13 @@ extension EllipticCurveKeyExchange {
         sessionID: ByteBuffer,
         expectedKeySize: Int
     ) -> SymmetricKey {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return SymmetricKey.truncatingDigest(
-            self.generateSpecificHash(
+        return SymmetricKey(
+            data: self.deriveKeyBytes(
                 baseHasher: baseHasher,
                 discriminatorByte: UInt8(ascii: "C"),
-                sessionID: sessionID
-            ),
-            length: expectedKeySize
+                sessionID: sessionID,
+                length: expectedKeySize
+            )
         )
     }
 
@@ -379,14 +374,13 @@ extension EllipticCurveKeyExchange {
         sessionID: ByteBuffer,
         expectedKeySize: Int
     ) -> SymmetricKey {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return SymmetricKey.truncatingDigest(
-            self.generateSpecificHash(
+        return SymmetricKey(
+            data: self.deriveKeyBytes(
                 baseHasher: baseHasher,
                 discriminatorByte: UInt8(ascii: "D"),
-                sessionID: sessionID
-            ),
-            length: expectedKeySize
+                sessionID: sessionID,
+                length: expectedKeySize
+            )
         )
     }
 
@@ -395,14 +389,13 @@ extension EllipticCurveKeyExchange {
         sessionID: ByteBuffer,
         expectedKeySize: Int
     ) -> SymmetricKey {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return SymmetricKey.truncatingDigest(
-            self.generateSpecificHash(
+        return SymmetricKey(
+            data: self.deriveKeyBytes(
                 baseHasher: baseHasher,
                 discriminatorByte: UInt8(ascii: "E"),
-                sessionID: sessionID
-            ),
-            length: expectedKeySize
+                sessionID: sessionID,
+                length: expectedKeySize
+            )
         )
     }
 
@@ -411,26 +404,41 @@ extension EllipticCurveKeyExchange {
         sessionID: ByteBuffer,
         expectedKeySize: Int
     ) -> SymmetricKey {
-        assert(expectedKeySize <= PrivateKey.Hasher.Digest.byteCount)
-        return SymmetricKey.truncatingDigest(
-            self.generateSpecificHash(
+        return SymmetricKey(
+            data: self.deriveKeyBytes(
                 baseHasher: baseHasher,
                 discriminatorByte: UInt8(ascii: "F"),
-                sessionID: sessionID
-            ),
-            length: expectedKeySize
+                sessionID: sessionID,
+                length: expectedKeySize
+            )
         )
     }
 
-    private func generateSpecificHash(
+    /// Derives `length` bytes of key material as described in RFC 4253 section 7.2.
+    ///
+    /// `baseHasher` has already consumed `K || H`. If one digest is not long enough, it is extended:
+    ///
+    /// - K1 = HASH(K || H || X || session_id)
+    /// - K2 = HASH(K || H || K1)
+    /// - K3 = HASH(K || H || K1 || K2)
+    /// - key = K1 || K2 || K3 || ...
+    private func deriveKeyBytes(
         baseHasher: PrivateKey.Hasher,
         discriminatorByte: UInt8,
-        sessionID: ByteBuffer
-    ) -> PrivateKey.Hasher.Digest {
+        sessionID: ByteBuffer,
+        length: Int
+    ) -> [UInt8] {
         var localHasher = baseHasher
         localHasher.update(byte: discriminatorByte)
         localHasher.update(data: sessionID.readableBytesView)
-        return localHasher.finalize()
+
+        var bytes = Array(localHasher.finalize())
+        while bytes.count < length {
+            var extensionHasher = baseHasher
+            extensionHasher.update(data: bytes)
+            bytes.append(contentsOf: extensionHasher.finalize())
+        }
+        return Array(bytes.prefix(length))
     }
 }
 
@@ -453,16 +461,6 @@ extension KeyExchangeResult {
     ) {
         self.keys = innerResult.keys
         self.sessionID = innerResult.sessionID
-    }
-}
-
-extension SymmetricKey {
-    /// Creates a symmetric key by truncating a given digest.
-    fileprivate static func truncatingDigest<D: Digest>(_ digest: D, length: Int) -> SymmetricKey {
-        assert(length <= D.byteCount)
-        return digest.withUnsafeBytes { bodyPtr in
-            SymmetricKey(data: UnsafeRawBufferPointer(rebasing: bodyPtr.prefix(length)))
-        }
     }
 }
 

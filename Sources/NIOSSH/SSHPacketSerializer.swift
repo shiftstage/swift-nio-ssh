@@ -24,6 +24,10 @@ struct SSHPacketSerializer {
     private var state: State = .initialized
     private(set) var sequenceNumber: UInt32 = 0
 
+    /// Set for the lifetime of the connection once strict key exchange has been negotiated: every
+    /// `SSH_MSG_NEWKEYS` then resets the sequence number, in rekeys as well.
+    var isStrictKeyExchange = false
+
     /// Encryption schemes can be added to a packet serializer whenever encryption is negotiated.
     mutating func addEncryption(_ protection: NIOSSHTransportProtection) {
         switch self.state {
@@ -33,6 +37,10 @@ struct SSHPacketSerializer {
             self.state = .encrypted(protection)
         case .initialized:
             preconditionFailure("Adding encryption in invalid state: \(self.state)")
+        }
+
+        if self.isStrictKeyExchange {
+            self.sequenceNumber = 0
         }
     }
 

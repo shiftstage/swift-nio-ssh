@@ -93,6 +93,9 @@ struct SSHKeyExchangeStateMachine {
     private var protectionSchemes: [NIOSSHTransportProtection.Type]
     private var previousSessionIdentifier: ByteBuffer?
 
+    /// Whether both peers offered strict key exchange in this, the initial, key exchange.
+    private(set) var negotiatedStrictKeyExchange = false
+
     init(
         allocator: ByteBufferAllocator,
         loop: EventLoop,
@@ -129,7 +132,7 @@ struct SSHKeyExchangeStateMachine {
 
         return .init(
             cookie: rng.randomCookie(allocator: self.allocator),
-            keyExchangeAlgorithms: Self.supportedKeyExchangeAlgorithms,
+            keyExchangeAlgorithms: self.offeredKeyExchangeAlgorithms,
             serverHostKeyAlgorithms: self.supportedHostKeyAlgorithms,
             encryptionAlgorithmsClientToServer: encryptionAlgorithms,
             encryptionAlgorithmsServerToClient: encryptionAlgorithms,
@@ -144,6 +147,12 @@ struct SSHKeyExchangeStateMachine {
     }
 
     mutating func handle(keyExchange message: SSHMessage.KeyExchangeMessage) throws -> SSHMultiMessage? {
+        // The markers only have a meaning in the initial key exchange.
+        if self.previousSessionIdentifier == nil {
+            let theirMarker = self.role.isClient ? Self.strictServerMarker : Self.strictClientMarker
+            self.negotiatedStrictKeyExchange = message.keyExchangeAlgorithms.contains(theirMarker)
+        }
+
         switch self.state {
         case .keyExchangeSent(message: let ourMessage):
             switch self.role {
@@ -565,6 +574,16 @@ struct SSHKeyExchangeStateMachine {
                 || kexMessage.serverHostKeyAlgorithms.first != self.supportedHostKeyAlgorithms.first)
     }
 
+    /// The key exchange algorithms to put on the wire: the supported ones and, in the initial key exchange,
+    /// the marker that offers strict key exchange. It goes last, so it can never be the guessed algorithm.
+    private var offeredKeyExchangeAlgorithms: [Substring] {
+        guard self.previousSessionIdentifier == nil else {
+            return Self.supportedKeyExchangeAlgorithms
+        }
+        return Self.supportedKeyExchangeAlgorithms
+            + [self.role.isClient ? Self.strictClientMarker : Self.strictServerMarker]
+    }
+
     // The host key algorithms supported by this peer, in order of preference.
     private var supportedHostKeyAlgorithms: [Substring] {
         switch self.role {
@@ -607,6 +626,11 @@ extension SSHKeyExchangeStateMachine {
     static let supportedKeyExchangeAlgorithms: [Substring] = supportedKeyExchangeImplementations.flatMap {
         $0.keyExchangeAlgorithmNames
     }
+
+    /// The pseudo-algorithms that offer strict key exchange, the countermeasure to the Terrapin attack
+    /// (CVE-2023-48795). See section 1.10 of OpenSSH's PROTOCOL file.
+    static let strictClientMarker: Substring = "kex-strict-c-v00@openssh.com"
+    static let strictServerMarker: Substring = "kex-strict-s-v00@openssh.com"
 
     /// All known host key algorithms.
     static let supportedServerHostKeyAlgorithms: [Substring] = [

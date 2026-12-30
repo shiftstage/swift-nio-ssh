@@ -171,7 +171,8 @@ struct SSHConnectionStateMachine {
                         self = .receivedDisconnect(state.role)
                         return .disconnect
                     case .ignore, .debug:
-                        // Ignore these
+                        // Ignore these, unless this is a strict key exchange.
+                        try state.receiveIgnorableKeyExchangeMessage(message)
                         self = .keyExchange(state)
                         return .noMessage
                     case .unimplemented(let unimplemented):
@@ -230,7 +231,8 @@ struct SSHConnectionStateMachine {
                         self = .receivedDisconnect(state.role)
                         return .disconnect
                     case .ignore, .debug:
-                        // Ignore these
+                        // Ignore these, unless this is a strict key exchange.
+                        try state.receiveIgnorableKeyExchangeMessage(message)
                         self = .sentNewKeys(state)
                         return .noMessage
                     case .unimplemented(let unimplemented):

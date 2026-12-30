@@ -48,6 +48,9 @@ extension SendsKeyExchangeMessages {
     mutating func writeNewKeysMessage(into buffer: inout ByteBuffer) throws {
         let result = self.keyExchangeStateMachine.sendNewKeys()
         try self.serializer.serialize(message: .newKeys, to: &buffer)
+        if self.keyExchangeStateMachine.negotiatedStrictKeyExchange {
+            self.serializer.isStrictKeyExchange = true
+        }
         self.serializer.addEncryption(result)
     }
 }
